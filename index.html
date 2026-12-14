@@ -172,12 +172,12 @@ td.in{color:var(--green)}
 const MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const MS=['янв','фев','мар','апр','мая','июн','июл','авг','сен','окт','ноя','дек'];
 const WD=['вс','пн','вт','ср','чт','пт','сб'];
-const INCOME=['OZON','Хурулэн','Артур','Расчётный счёт / карта','Инвестиции / кредиты'];
+const INCOME=['Хурулэн','Артур','Расчётный счёт / карта','Инвестиции / кредиты'];
 const EXP={
   'Цех':['ФОТ','Аренда','Коммуналка'],
   'Маркетинг':['CMM','Наборы','Фотосъёмки','Реклама'],
   'Производство':['ЗП Асият','ЗП Микаил','Сырьё','Расходный материал','Аренда','Коммуналка','Аутсорсинг'],
-  'Опер':['ЗП Хурулэн','ЗП Мажид','ЗП Артур','ЗП Саид','АХО','Полиграфия','Логистика','Дивиденды','Прочее']
+  'Опер':['ЗП Хурулэн','ЗП Мажид','ЗП Артур','ЗП Саид','АХО','Полиграфия','Логистика','Дивиденды','Налоги','Прочее']
 };
 const HUR_CATS=['ЗП Асият','ЗП Микаил','Сырьё','Расходный материал','Полиграфия','ЗП Хурулэн','ЗП Мажид','ЗП Саид'];
 const PAYERS={hur:'Хурулэн',art:'Артур',co:'Компания'};
@@ -535,7 +535,7 @@ document.addEventListener('click',async e=>{
   else if(a==='edit'){if(S.canWrite)openTx(b.dataset.id)}
   else if(a==='settings'){openSettings()}
   else if(a==='fclose'){closeSheet()}
-  else if(a==='ftype'){readForm();F.type=b.dataset.v;F.cat=F.type==='in'?'OZON':'Производство|Сырьё';if(F.type==='out'&&!F.touched)F.payer='hur';drawTx()}
+  else if(a==='ftype'){readForm();F.type=b.dataset.v;F.cat=F.type==='in'?'Хурулэн':'Производство|Сырьё';if(F.type==='out'&&!F.touched)F.payer='hur';drawTx()}
   else if(a==='fpay'){readForm();F.payer=b.dataset.v;F.touched=true;drawTx()}
   else if(a==='fsave'){saveForm()}
   else if(a==='fdel'){if(editing&&confirm('Удалить эту операцию?')){try{await removeTx(editing);closeSheet();render()}catch(er){$('#fErr').textContent='Не удалось удалить'}}}
