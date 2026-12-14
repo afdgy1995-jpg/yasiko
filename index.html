@@ -242,9 +242,81 @@ function loadLocal(){
   if(!S.settings||!S.settings.openings)S.settings={openings:{}};
 }
 function persistLocal(){lsSet(K.tx,JSON.stringify(S.txs));lsSet(K.st,JSON.stringify(S.settings))}
-async function saveTx(t){const i=S.txs.findIndex(x=>x.id===t.id);if(i>=0)S.txs[i]=t;else S.txs.push(t);persistLocal();render()}
-async function removeTx(id){S.txs=S.txs.filter(x=>x.id!==id);persistLocal();render()}
-async function saveSettings(st){S.settings=st;persistLocal();render()}
+async function saveTx(t){const i=S.txs.findIndex(x=>x.id===t.id);if(i>=0)S.txs[i]=t;else S.txs.push(t);persistLocal();queuePush({kind:'upsert',tx:t});render()}
+async function removeTx(id){S.txs=S.txs.filter(x=>x.id!==id);persistLocal();queuePush({kind:'delete',id});render()}
+async function saveSettings(st){S.settings=st;persistLocal();queuePush({kind:'settings',settings:st});render()}
+
+/* ---------- связь с Google-таблицей ---------- */
+const KS={sync:'yasiko_sync',q:'yasiko_queue'};
+const SY={busy:false,state:'',msg:''};
+function syncCfg(){try{const c=JSON.parse(lsGet(KS.sync)||'null');return c&&c.url&&c.pin?c:null}catch(e){return null}}
+function authFail(msg){if(/PIN|Слишком много/.test(msg||'')){logout(msg);return true}return false}
+function queue(){try{return JSON.parse(lsGet(KS.q)||'[]')}catch(e){return[]}}
+function setQueue(q){lsSet(KS.q,JSON.stringify(q))}
+function queuePush(op){if(!syncCfg())return;const q=queue();q.push(op);setQueue(q);flush()}
+async function callSheet(body,cfg){
+  cfg=cfg||syncCfg();
+  const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({...body,pin:cfg.pin})});
+  const d=await r.json();
+  if(!d||!d.ok)throw new Error((d&&d.error)||'Таблица не ответила');
+  return d;
+}
+async function flush(){
+  if(!syncCfg()||SY.busy)return;
+  const q=queue();if(!q.length){if(SY.state!=='ok'){SY.state='ok';SY.msg='';render()}return}
+  SY.busy=true;
+  try{await callSheet({action:'batch',ops:q});setQueue(queue().slice(q.length));SY.state='ok';SY.msg=''}
+  catch(e){SY.state='err';SY.msg=(e&&e.message)||'нет связи';if(authFail(SY.msg)){SY.busy=false;return}}
+  SY.busy=false;render();
+  if(SY.state==='ok'&&queue().length)flush();
+}
+async function pullSheet(){
+  if(!syncCfg()||SY.busy||queue().length)return;
+  SY.busy=true;
+  try{
+    const d=await callSheet({action:'load'});
+    S.txs=d.txs;
+    if(d.settings&&d.settings.openings)S.settings={openings:d.settings.openings};
+    persistLocal();SY.state='ok';SY.msg='';
+    if(!d.settings){SY.busy=false;queuePush({kind:'settings',settings:S.settings});return}
+  }catch(e){SY.state='err';SY.msg=(e&&e.message)||'нет связи';if(authFail(SY.msg)){SY.busy=false;return}}
+  SY.busy=false;render();
+}
+const SCRIPT_URL='https://script.google.com/macros/s/AKfycbxq4LTn02QelB5-FAJY2UzU4qWic8Q_4asdcArIXRLKJ_0tzQC0p3pFv3eiSdqYTh4/exec'; /* ссылка на скрипт таблицы (…/exec): вписывается при публикации, тогда на новом устройстве нужен только PIN */
+function showGate(msg){
+  let g=$('#gate');
+  if(!g){g=document.createElement('div');g.id='gate';g.style.cssText='position:fixed;inset:0;z-index:99;background:var(--cream,#fff);display:flex;align-items:center;justify-content:center;padding:24px';document.body.appendChild(g)}
+  g.innerHTML=`<div style="max-width:320px;width:100%"><h2 style="margin:0 0 16px">ЯСИКО</h2>${SCRIPT_URL?'':'<div class="f"><label for="gUrl">Ссылка на скрипт таблицы (…/exec)</label><input class="inp" id="gUrl" autocomplete="off"></div>'}<div class="f"><label for="gPin">PIN</label><input class="inp" id="gPin" type="password" inputmode="numeric" autocomplete="current-password"></div><div class="err" id="gErr" role="alert">${esc(msg||'')}</div><div class="acts"><button class="btn pri" id="gGo">Войти</button></div></div>`;
+  $('#gGo').onclick=gateLogin;
+  $('#gPin').onkeydown=e=>{if(e.key==='Enter')gateLogin()};
+  setTimeout(()=>{try{$('#gPin').focus()}catch(e){}},50);
+}
+async function gateLogin(){
+  const url=SCRIPT_URL||($('#gUrl')?$('#gUrl').value.trim():''),pin=$('#gPin').value.trim(),err=$('#gErr');
+  if(!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)){err.textContent='Нужна ссылка на скрипт таблицы: https://script.google.com/…/exec';return}
+  if(!pin){err.textContent='Введите PIN.';return}
+  err.textContent='Проверяю…';
+  let d;
+  try{d=await callSheet({action:'load'},{url,pin})}catch(e){err.textContent=(e&&e.message)||'Нет связи';return}
+  const ids=new Set(d.txs.map(t=>t.id)),extra=S.txs.filter(t=>!ids.has(t.id));
+  S.txs=d.txs.concat(extra);
+  if(d.settings&&d.settings.openings)S.settings={openings:d.settings.openings};
+  lsSet(KS.sync,JSON.stringify({url,pin}));setQueue([]);persistLocal();
+  SY.state='ok';SY.msg='';
+  extra.forEach(t=>queuePush({kind:'upsert',tx:t}));
+  if(!d.settings)queuePush({kind:'settings',settings:S.settings});
+  const g=$('#gate');if(g)g.remove();
+  render();
+}
+function logout(msg){
+  try{localStorage.removeItem(KS.sync);localStorage.removeItem(KS.q)}catch(e){}
+  SY.state='';SY.msg='';showGate(msg||'');
+}
+function disconnectSheet(){
+  const n=queue().length;
+  if(!confirm(n?'Не отправлено в таблицу операций: '+n+'. Они останутся только на этом устройстве. Выйти?':'Выйти на этом устройстве? Чтобы войти снова, понадобится PIN.'))return;
+  closeSheet();logout();
+}
 function backupDue(){
   if(!S.txs.length)return false;
   const last=Math.max(+lsGet(K.bk)||0,+lsGet(K.first)||0);
@@ -267,8 +339,11 @@ function render(){
   const M=monthData(S.month);
   let h='';
   if(S.err)h+=`<div class="banner">${esc(S.err)}</div>`;
-  if(!S.txs.length)h+='<div class="banner">Здесь пока пусто. Чтобы загрузить свои данные: шестерёнка вверху → «Загрузить из копии».</div>';
-  if(backupDue())h+='<div class="banner">Данные хранятся только в этом браузере. Сохраните резервную копию: значок шестерёнки → «Скачать копию».</div>';
+  if(!S.txs.length&&!syncCfg())h+='<div class="banner">Здесь пока пусто. Чтобы загрузить свои данные: шестерёнка вверху → «Загрузить из копии».</div>';
+  if(syncCfg()){
+    const n=queue().length;
+    if(n)h+=`<div class="banner">Не отправлено в таблицу: ${n}. ${SY.msg?esc(SY.msg)+'. ':''}Отправлю, как только будет связь.</div>`;
+  }else if(backupDue())h+='<div class="banner">Данные хранятся только в этом браузере. Сохраните резервную копию: значок шестерёнки → «Скачать копию».</div>';
   const mo=(a,b)=>`<span>было <b>${money(a)}</b></span><span>пришло <b>${money(b.i)}</b></span><span>ушло <b>${money(b.o)}</b></span>`;
   h+='<section class="cards">';
   h+=balCard('Общее сальдо (нал + р/с)',M.close.total,mo(M.op.total,{i:M.sum.in.total,o:M.sum.out.total}),'main');
@@ -393,7 +468,10 @@ function openSettings(){
   <div class="err" id="fErr" role="alert"></div>
   <div class="acts"><button class="btn" data-act="fclose">Отмена</button><button class="btn" data-act="oauto">Всё автоматически</button><button class="btn pri" data-act="osave">Сохранить</button></div>
   <h2 style="margin-top:20px;font-size:20px">Данные</h2>
-  <div class="hint" style="margin:0 0 10px">Всё хранится только на этом устройстве, в этом браузере. Копия нужна, чтобы перенести данные на другой телефон или не потерять их.</div>
+  ${syncCfg()
+    ?`<div class="hint" style="margin:0 0 10px">Подключено к Google-таблице: каждая операция сразу записывается в лист «Операции». ${queue().length?'Ждут отправки: '+queue().length+'.':'Всё отправлено.'}</div>
+  <div class="acts"><button class="btn" data-act="spull">Обновить из таблицы</button><button class="btn" data-act="soff">Выйти</button></div>`
+    :''}
   <div class="acts"><button class="btn" data-act="json">Скачать копию</button><button class="btn" data-act="import">Загрузить из копии</button></div>
   <div class="acts"><button class="btn" data-act="csv">Таблица операций (CSV)</button></div>`);
 }
@@ -435,7 +513,9 @@ function importJson(file){
       if(!confirm('Заменить текущие данные копией? В копии операций: '+txs.length+'. Текущие данные будут стёрты.'))return;
       S.txs=txs.map(t=>({id:String(t.id),date:t.date,type:t.type,cat:String(t.cat||''),group:String(t.group||''),amount:+t.amount,payer:t.type==='out'?(['hur','art','co'].includes(t.payer)?t.payer:'co'):'',note:String(t.note||''),ts:+t.ts||0}));
       S.settings=d.settings&&d.settings.openings?{openings:d.settings.openings}:{openings:{}};
-      persistLocal();closeSheet();render();
+      persistLocal();
+      if(syncCfg()){S.txs.forEach(t=>queuePush({kind:'upsert',tx:t}));queuePush({kind:'settings',settings:S.settings})}
+      closeSheet();render();
     }catch(e){if(err)err.textContent='Этот файл не похож на копию ЯСИКО.'}
   };
   r.readAsText(file);
@@ -464,6 +544,8 @@ document.addEventListener('click',async e=>{
   else if(a==='csv'){exportCsv()}
   else if(a==='json'){exportJson()}
   else if(a==='import'){$('#importFile').click()}
+  else if(a==='soff'){disconnectSheet()}
+  else if(a==='spull'){closeSheet();await flush();await pullSheet()}
 });
 document.addEventListener('change',e=>{
   if(e.target.id==='importFile'){const f=e.target.files&&e.target.files[0];if(f)importJson(f);e.target.value='';return}
@@ -476,6 +558,9 @@ function boot(){
   S.month=mKey(todayStr());
   loadLocal();
   render();
+  if(syncCfg()){flush().then(pullSheet)}else showGate();
+  window.addEventListener('online',()=>{flush()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&syncCfg()){flush().then(pullSheet)}});
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   try{if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))navigator.serviceWorker.register('sw.js')}catch(e){}
 }

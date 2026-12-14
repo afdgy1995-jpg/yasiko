@@ -1,5 +1,5 @@
 // Работа без интернета: сначала сеть, если её нет — копия из кэша.
-const CACHE = 'yasiko-v1';
+const CACHE = 'yasiko-v2';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
